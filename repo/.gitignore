@@ -1,0 +1,23 @@
+## Root artifacts
+.DS_Store
+Thumbs.db
+pure_frontend/playwright/
+
+## Node/Vite/TypeScript artifacts
+pure_frontend/node_modules/
+pure_frontend/dist/
+pure_frontend/.cache/
+pure_frontend/test-results/
+pure_frontend/coverage/
+pure_frontend/playwright/.cache/
+pure_frontend/*.tsbuildinfo
+
+## Logs
+pure_frontend/npm-debug.log*
+pure_frontend/yarn-debug.log*
+pure_frontend/yarn-error.log*
+pure_frontend/pnpm-debug.log*
+
+## Local env files
+pure_frontend/.env
+pure_frontend/.env.*
