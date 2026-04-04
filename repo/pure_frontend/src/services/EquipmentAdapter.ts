@@ -70,7 +70,7 @@ class EquipmentAdapter {
       const rows = await dal.getPendingOutbox(25);
       for (const row of rows) {
         if (row.retryCount >= EQUIP_COMMAND_MAX_RETRIES) {
-          await dal.deleteOutboxMessage(row.id);
+          await dal.deleteOutboxMessage(row.id, "dispatcher");
           eventBus.publish("equipment.command.failed", {
             outboxId: row.id,
             equipmentId: typeof row.payload.equipmentId === "string" ? row.payload.equipmentId : "",
@@ -158,7 +158,7 @@ class EquipmentAdapter {
         latencyMs,
         observedAt,
       });
-      await dal.deleteOutboxMessage(payload.outboxId);
+      await dal.deleteOutboxMessage(payload.outboxId, "dispatcher");
       this.lastHeartbeatByEquipment.set(payload.equipmentId, Date.now());
       this.outboxLocks.delete(payload.outboxId);
 
@@ -175,7 +175,7 @@ class EquipmentAdapter {
         retryable: true,
       });
 
-      await dal.bumpOutboxRetry(payload.outboxId);
+      await dal.bumpOutboxRetry(payload.outboxId, "dispatcher");
       eventBus.publish("equipment.command.failed", {
         outboxId: payload.outboxId,
         equipmentId: payload.equipmentId,

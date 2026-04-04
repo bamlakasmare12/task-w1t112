@@ -1,110 +1,141 @@
-# WOGC Frontend Repo
+# WOGC Warehouse Operations Console
 
-This repository hosts the WOGC frontend application in `pure_frontend/` and root-level project orchestration files.
+Offline-first warehouse UI built with React + Redux Toolkit + Dexie (IndexedDB simulation). This stack has no required live backend API; data persistence and event workflows execute locally through IndexedDB and the app service layer.
 
-## Repository Layout
+## Absolute URLs
 
-- `pure_frontend/`: React + TypeScript app source, tests, and Docker image assets.
-- `docker-compose.yml`: root-level compose stack for local container runtime.
-- `run_test.sh`: root-level verification script (build + tests + container smoke check).
+- Web UI: `http://localhost:8080`
+- Backend/API routes: offline-first, IndexedDB simulated (no external API dependency required)
 
-## Prerequisites
+## Local Setup (Canonical)
 
-- Node.js `>=20`
-- npm `>=10`
-- Docker + Docker Compose
-
-## Local Development
-
-From `pure_frontend/`:
+From repository root:
 
 ```bash
+cd pure_frontend
 npm install
 npm run dev
 ```
 
-App URL: `http://localhost:8080`
+### First-Run Authentication Bootstrap
 
-## Test Commands
+- No default privileged credentials are shipped.
+- On first run, the app requires explicit administrator bootstrap in the login screen.
+- Bootstrap creates username `administrator` with a password you provide.
 
-From `pure_frontend/`:
+## Local Verification Commands (Non-Docker)
+
+From repository root:
 
 ```bash
-npm run build
+cd pure_frontend
 npm run test:unit
 npx vitest run tests/integration
 npm run test:e2e
+npm run build
 ```
 
-Current E2E suite discovers 18 tests, with 2 intentionally skipped cases.
-
-## Container Runtime
+## Docker Commands (Optional Runtime Path)
 
 From repository root:
 
 ```bash
 docker compose up --build -d
+```
+
+Inspect runtime:
+
+```bash
 docker compose logs -f wogc-frontend
+```
+
+Stop stack:
+
+```bash
 docker compose down
 ```
 
-Container URL: `http://localhost:8080`
-
-## One-Command Verification
-
-From repository root:
+Run unit tests inside the running container:
 
 ```bash
-./run_test.sh
+docker compose exec wogc-frontend npm run test:unit
 ```
 
-Include Playwright + integration suite:
+## LocalStorage Configuration Hierarchy
 
-```bash
-./run_test.sh --with-playwright
-```
+Boot config is read via `src/utils/localStorage.ts` and consumed by `authSlice` + `store`.
 
-On Windows PowerShell:
+1. `theme`
+   - Primary key: `theme`
+   - Allowed: `light | dark`
+   - Fallback: `light`
+2. `lastSite`
+   - Primary key: `lastSite`
+   - Legacy fallback key: `last_site`
+   - Value must start with `/`
+   - Fallback: `/`
+3. `sessionTimeout`
+   - Primary key: `sessionTimeout`
+   - Value interpreted as milliseconds
+   - Fallback: `900000` (15 minutes)
 
-```powershell
-.\run_test.ps1
-```
+When UI writes values:
 
-Include Playwright + integration suite:
+- Theme updates via `setThemePreference` (`theme` key)
+- Route persistence updates via `setLastSitePreference` (`last_site` key)
+- Session timeout may be set via `setSessionTimeoutPreference` (`sessionTimeout` key)
 
-```powershell
-.\run_test.ps1 -WithPlaywright
-```
+## Requirement-to-Code Traceability
 
-`run_test.sh` / `run_test.ps1` are Docker-only:
+### Core DB Security + Boot Configuration
 
-- default: runs unit tests only (`npm ci && npm run test:unit`)
-- default path uses `node:20-bookworm` (does not pull Playwright image)
-- optional: add Playwright path with `--with-playwright` / `-WithPlaywright` to also run integration and E2E tests
-- Playwright image is pulled only when that optional flag is used
-- does not install dependencies on your host machine
-- cleans generated test/build artifacts from `pure_frontend/`
-- then validates container runtime health via root `docker-compose.yml`
+- Dexie schema and records:
+  - `pure_frontend/src/db/schema.ts`
+- DAL credential-safe contracts:
+  - `getUserForAuth(username)` (auth-only full record)
+  - `getUserProfile(id)` / `getUserProfileByUsername(username)` (credential-stripped)
+  - `pure_frontend/src/db/dal.ts`
+- Auth boot config and idle lock:
+  - `pure_frontend/src/store/authSlice.ts`
+  - `pure_frontend/src/App.tsx`
+- Root reducer logout hard reset:
+  - `pure_frontend/src/store/index.ts`
+- LocalStorage utilities:
+  - `pure_frontend/src/utils/localStorage.ts`
 
-How the script works:
+### Event Bus + Auditor Governance
 
-1. Runs test pipeline in Docker:
-   - Default: `npm ci && npm run test:unit`
-   - With Playwright flag: `npm ci && npm run test:unit && npx vitest run tests/integration && npm run test:e2e`
-2. Cleans generated artifacts from `pure_frontend/` (`dist`, `test-results`, `playwright/.cache`, `.cache`, `tsconfig.tsbuildinfo`).
-3. Builds and starts app via root `docker-compose.yml`, probes `http://localhost:8080/`, and exits non-zero on failure.
+- Event bus pub-sub + retry backoff + DLQ persistence:
+  - `pure_frontend/src/services/EventBus.ts`
+  - `pure_frontend/src/services/eventBus.ts`
+- DLQ governance service, Auditor mutation deny:
+  - `pure_frontend/src/services/dlqService.ts`
+- Auditor UI with DLQ table and no mutation controls for Auditor:
+  - `pure_frontend/src/pages/AuditorTrail.tsx`
+- Route permission gating:
+  - `pure_frontend/src/components/RoleGate.tsx`
 
-Notes:
+### Dense Operational Interfaces
 
-- You do not need local Playwright browser installation for `run_test.sh` / `run_test.ps1`.
-- Use local Playwright installation only if you run E2E directly on host (for example `npm run test:e2e` inside `pure_frontend/`).
+- Queue triage table + task drawer + conflict workflow:
+  - `pure_frontend/src/pages/QueueBoard.tsx`
+- Conflict resolver modal (reason required):
+  - `pure_frontend/src/components/ConflictResolverModal.tsx`
+- Equipment heartbeat panel with timeout alert coloring:
+  - `pure_frontend/src/pages/EquipmentPanel.tsx`
+- Meeting workspace (agenda, resolutions, attachment ingest, task generation):
+  - `pure_frontend/src/pages/MeetingWorkspace.tsx`
+- Encrypted backup export helper (Blob/FileSaver path):
+  - `pure_frontend/src/utils/backupExport.ts`
+  - `pure_frontend/src/services/BackupService.ts`
 
-## Implemented Governance and Hardening Highlights
+### Security + QA Coverage
 
-- Permission model aligned for delivery logs (`administrator`, `dispatcher`, `facilitator`, `auditor`).
-- Config access split into public config and guarded operational settings.
-- DAL object-level ownership checks hardened for subscriptions, receipts, and attachments.
-- Event DLQ persistence and replay/archive support in IndexedDB.
-- Conflict resolution validation and quiet-hours behavior hardened.
-- 50MB attachment limit enforced at DAL boundary.
-- Sensitive log sanitization added for app logger and console output wrappers.
+- Unit (DAL security + boot + DLQ RBAC):
+  - `pure_frontend/tests/unit/dal.security.test.ts`
+  - `pure_frontend/tests/unit/dlq.rbac.test.ts`
+- Integration (event bus processing + DLQ retry ceiling):
+  - `pure_frontend/tests/integration/eventBus.test.ts`
+- E2E (auditor guardrails + queue flow):
+  - `pure_frontend/tests/e2e/auditor.spec.tsx`
+  - `pure_frontend/tests/e2e/queue.spec.tsx`

@@ -1,6 +1,6 @@
 import type { UserRole } from "../db/schema";
 
-export const privilegedVisibilityRoles: UserRole[] = ["administrator", "dispatcher", "facilitator", "auditor"];
+export const privilegedVisibilityRoles: UserRole[] = ["administrator", "dispatcher", "facilitator"];
 
 export const roleHomeRoute: Record<UserRole, string> = {
   administrator: "/admin",

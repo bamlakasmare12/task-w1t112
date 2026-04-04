@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Navigate } from "react-router-dom";
-import { resetPasswordAfterFirstLogin } from "../store/authSlice";
+import { resetPasswordAfterFirstLogin } from "../store/authThunks";
 import type { AppDispatch, RootState } from "../store";
 
 export default function PasswordReset(): JSX.Element {

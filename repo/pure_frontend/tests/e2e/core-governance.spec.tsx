@@ -47,6 +47,8 @@ const personaCases: Array<{ role: Role; allow: string; deny: string }> = [
   { role: "administrator", allow: "/admin", deny: "/not-a-route" },
   { role: "dispatcher", allow: "/delivery-logs", deny: "/admin" },
   { role: "facilitator", allow: "/delivery-logs", deny: "/admin" },
+  { role: "operator", allow: "/queue", deny: "/admin" },
+  { role: "auditor", allow: "/auditor", deny: "/admin" },
 ];
 
 for (const entry of personaCases) {

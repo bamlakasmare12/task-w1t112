@@ -11,6 +11,7 @@ import type {
   WOGCEventPayloadMap,
   WOGCEventType,
 } from "../types/events";
+import { dlqService } from "./dlqService";
 
 type EventConsumer<T extends WOGCEventType> = (event: WOGCEventEnvelope<T>) => Promise<void> | void;
 
@@ -23,7 +24,9 @@ type EventSubscriberMap = {
 };
 
 const MAX_RETRIES = 5;
+const EQUIPMENT_COMMAND_MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 500;
+const EQUIPMENT_COMMAND_BACKOFF_MS = 10_000;
 const MAX_PROCESSED_RECORDS = 5000;
 
 const createEventId = (): string => {
@@ -50,6 +53,8 @@ class EventBus {
 
   private consumerSeq = 0;
   private inFlight = new Set<string>();
+  private degraded = false;
+  private degradedReason: string | null = null;
 
   private createConsumerId(prefix: string): string {
     this.consumerSeq += 1;
@@ -115,11 +120,17 @@ class EventBus {
       emittedAt: new Date().toISOString(),
       retryCount: 0,
     };
+    if (this.degraded) {
+      return envelope.id;
+    }
     void this.dispatch(envelope);
     return envelope.id;
   }
 
   public async publishEnvelope<T extends WOGCEventType>(event: WOGCEventEnvelope<T>): Promise<void> {
+    if (this.degraded) {
+      return;
+    }
     await this.dispatch(event);
   }
 
@@ -145,6 +156,10 @@ class EventBus {
         await this.markProcessed(consumer.id, event);
         this.inFlight.delete(key);
       } catch (error) {
+        if (error instanceof DOMException && error.name === "QuotaExceededError") {
+          this.pauseDegraded("QuotaExceededError");
+          return;
+        }
         this.inFlight.delete(this.processingKey(consumer.id, event.id));
         const normalized = ensureWOGCError(error, {
           code: "EVENT_CONSUMER_FAIL",
@@ -161,23 +176,25 @@ class EventBus {
     event: WOGCEventEnvelope<T>,
     error: WOGCErrorInput,
   ): void {
+    const isEquipmentCommand = event.type === "equipment.command.requested";
+    const maxRetries = isEquipmentCommand ? EQUIPMENT_COMMAND_MAX_RETRIES : MAX_RETRIES;
     if (!error.retryable) {
       this.pushToDLQ(event, error);
       return;
     }
 
-    if (event.retryCount >= MAX_RETRIES) {
+    if (event.retryCount >= maxRetries) {
       this.pushToDLQ(event, {
         ...error,
         code: "EVENT_MAX_RETRIES",
-        message: `Exceeded max retries (${MAX_RETRIES}) for ${event.type}`,
+        message: `Exceeded max retries (${maxRetries}) for ${event.type}`,
         retryable: false,
       });
       return;
     }
 
     const nextRetry = event.retryCount + 1;
-    const backoffMs = BASE_BACKOFF_MS * 2 ** (nextRetry - 1);
+    const backoffMs = isEquipmentCommand ? EQUIPMENT_COMMAND_BACKOFF_MS : BASE_BACKOFF_MS * 2 ** (nextRetry - 1);
     const retryEnvelope: WOGCEventEnvelope<T> = {
       ...event,
       retryCount: nextRetry,
@@ -238,10 +255,30 @@ class EventBus {
             ...snapshot,
           ]));
         }
-      } catch {
+      } catch (fallbackError) {
+        if (fallbackError instanceof DOMException && fallbackError.name === "QuotaExceededError") {
+          this.pauseDegraded("QuotaExceededError");
+        }
         return;
       }
     });
+  }
+
+  private pauseDegraded(reason: string): void {
+    this.degraded = true;
+    this.degradedReason = reason;
+  }
+
+  public getBusHealth(): { paused: boolean; reason: string | null } {
+    return {
+      paused: this.degraded,
+      reason: this.degradedReason,
+    };
+  }
+
+  public resumeBus(): void {
+    this.degraded = false;
+    this.degradedReason = null;
   }
 
   public async hydrateDLQView(): Promise<void> {
@@ -261,7 +298,7 @@ class EventBus {
   }
 
   public async retryDLQEvent(dlqId: number): Promise<void> {
-    const row = await dal.getDLQEntryById(dlqId);
+    const row = await dlqService.getById(dlqId);
     if (!row) {
       return;
     }
@@ -282,7 +319,7 @@ class EventBus {
         retryable: false,
       });
     }
-    await dal.updateDLQStatus(dlqId, "replayed");
+    await dlqService.retryDLQItem(dlqId);
     const replayEnvelope = {
       ...row.eventPayload,
       retryCount: row.retryCount,
@@ -292,7 +329,7 @@ class EventBus {
   }
 
   public async archiveDLQEvent(dlqId: number): Promise<void> {
-    await dal.updateDLQStatus(dlqId, "archived");
+    await dlqService.archiveDLQItem(dlqId);
     await this.hydrateDLQView();
   }
 

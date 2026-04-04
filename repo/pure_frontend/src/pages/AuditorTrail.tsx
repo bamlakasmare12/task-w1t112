@@ -6,6 +6,9 @@ import { usePermissions } from "../hooks/usePermissions";
 import { useToast } from "../hooks/useToast";
 import { eventBus } from "../services/EventBus";
 import type { WOGCEventEnvelope } from "../types/events";
+import type { RootState } from "../store";
+import { useSelector } from "react-redux";
+import { maskBadgeIdForRole, maskNameForRole } from "../utils/masking";
 
 type AuditRow = AuditLogRecord & { id: number };
 type DLQRow = {
@@ -20,6 +23,7 @@ type DLQRow = {
 export default function AuditorTrail(): JSX.Element {
   const { can } = usePermissions();
   const toast = useToast();
+  const authRole = useSelector((state: RootState) => state.auth.role);
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [entity, setEntity] = useState("");
   const [actor, setActor] = useState("");
@@ -27,6 +31,8 @@ export default function AuditorTrail(): JSX.Element {
   const [toISO, setToISO] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dlqRows, setDLQRows] = useState<DLQRow[]>([]);
+  const [badgeByUsername, setBadgeByUsername] = useState<Record<string, string>>({});
+  const isAuditor = authRole === "auditor";
 
   const load = async (): Promise<void> => {
     try {
@@ -37,6 +43,12 @@ export default function AuditorTrail(): JSX.Element {
         toISO: toISO || undefined,
       });
       setRows(data);
+      const usernames = Array.from(new Set(data.map((row) => row.actorUsername).filter((value): value is string => Boolean(value))));
+      const badges = await Promise.all(usernames.map(async (username) => {
+        const user = await dal.getUserProfileByUsername(username);
+        return [username, user?.badgeId ?? ""] as const;
+      }));
+      setBadgeByUsername(Object.fromEntries(badges));
       const dlq = await dal.listDLQEntries();
       setDLQRows(dlq);
       setError(null);
@@ -129,7 +141,11 @@ export default function AuditorTrail(): JSX.Element {
               <tr key={row.id}>
                 <td style={td}>{row.sequence}</td>
                 <td style={td}>{new Date(row.timestamp).toLocaleString()}</td>
-                <td style={td}>{row.actorUsername ?? "anonymous"} ({row.actorRole})</td>
+                <td style={td}>
+                  {maskNameForRole(row.actorUsername ?? "anonymous", authRole)}
+                  {row.actorUsername ? ` [${maskBadgeIdForRole(badgeByUsername[row.actorUsername], authRole)}]` : ""}
+                  {` (${row.actorRole})`}
+                </td>
                 <td style={td}>{row.action}</td>
                 <td style={td}>{row.entity}#{row.entityId}</td>
                 <td style={{ ...td, fontFamily: "ui-monospace, Menlo, monospace" }}>{row.hash.slice(0, 16)}...</td>
@@ -157,8 +173,14 @@ export default function AuditorTrail(): JSX.Element {
                 <td style={td}>{row.retryCount}</td>
                 <td style={td}>{row.status}</td>
                 <td style={td}>
-                  <button type="button" onClick={() => void retryDLQ(row.id)} disabled={row.status !== "pending"}>Retry</button>
-                  <button type="button" onClick={() => void archiveDLQ(row.id)} style={{ marginLeft: "0.4rem" }}>Archive</button>
+                  {isAuditor ? (
+                    <span style={{ opacity: 0.6 }}>Read-only</span>
+                  ) : (
+                    <>
+                      <button type="button" onClick={() => void retryDLQ(row.id)} disabled={row.status !== "pending"}>Retry</button>
+                      <button type="button" onClick={() => void archiveDLQ(row.id)} style={{ marginLeft: "0.4rem" }}>Archive</button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}

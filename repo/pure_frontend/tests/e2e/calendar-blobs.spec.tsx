@@ -1,4 +1,7 @@
 import { expect, test } from "@playwright/experimental-ct-react";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import AppRoot from "../../src/AppRoot";
 
 type Role = "administrator" | "dispatcher" | "facilitator" | "operator" | "viewer" | "auditor";
@@ -44,7 +47,7 @@ test("calendar capacity race reports conflict and keeps event stable", async ({ 
   await expect(component.getByRole("dialog", { name: "Calendar conflict resolution" })).toBeVisible();
 });
 
-test.skip("large blob upload >50MB is rejected safely", async ({ mount, page }) => {
+test("large blob upload >50MB is rejected safely", async ({ mount, page }) => {
   await page.evaluate(async () => {
     const bridge = (window as Window & { __wogcTest: { loginAs: (role: Role, userId?: number) => Promise<void> } }).__wogcTest;
     await bridge.loginAs("facilitator", 901);
@@ -60,14 +63,15 @@ test.skip("large blob upload >50MB is rejected safely", async ({ mount, page }) 
   await component.getByRole("textbox").nth(1).fill("facilitator");
   await component.getByRole("button", { name: "Save Meeting" }).click();
 
-  const fiftyPlus = 50 * 1024 * 1024 + 128;
-  const payload = new Uint8Array(fiftyPlus).fill(1);
-  const hugeFile = new File([payload], "large.pdf", { type: "application/pdf" });
-  await component.locator("input[type='file']").setInputFiles({
-    name: hugeFile.name,
-    mimeType: hugeFile.type,
-    buffer: new Uint8Array(await hugeFile.arrayBuffer()),
-  });
-  await component.getByRole("button", { name: "Save Attachments" }).click();
-  await expect(component.getByText(/ATTACHMENT_TOO_LARGE|exceeds 50MB/i)).toBeVisible();
+  const largeFilePath = path.join(os.tmpdir(), `wogc-large-${Date.now()}.pdf`);
+  try {
+    const fiftyPlus = 50 * 1024 * 1024 + 1;
+    const payload = new Uint8Array(fiftyPlus).fill(1);
+    await fs.writeFile(largeFilePath, payload);
+    await component.locator("input[type='file']").setInputFiles(largeFilePath);
+    await component.getByRole("button", { name: "Save Attachments" }).click();
+    await expect(component.getByText(/ATTACHMENT_TOO_LARGE|exceeds 50MB/i)).toBeVisible();
+  } finally {
+    await fs.rm(largeFilePath, { force: true });
+  }
 });

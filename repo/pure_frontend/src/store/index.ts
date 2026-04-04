@@ -1,8 +1,9 @@
 import { configureStore, createSlice, type Middleware, type PayloadAction } from "@reduxjs/toolkit";
-import authReducer, { idleLock, logout, roleChanged } from "./authSlice";
+import authReducer, { idleLock, logout, roleChanged, syncBootPreferences } from "./authSlice";
 import { dal, setDALAuthResolver } from "../db/dal";
+import { setDLQCurrentUserResolver } from "../services/dlqService";
 import { ensureWOGCError, type WOGCErrorInput } from "../utils/errors";
-import { safeStorageGet, safeStorageSet } from "../utils/storage";
+import { readBootLocalStorageConfig, setLastSitePreference, setThemePreference } from "../utils/localStorage";
 import type { WOGCEventEnvelope } from "../types/events";
 
 type UIState = {
@@ -37,22 +38,24 @@ type EventBusState = {
   }>;
 };
 
+const bootConfig = readBootLocalStorageConfig();
+
 const uiSlice = createSlice({
   name: "ui",
   initialState: {
-    theme: (safeStorageGet("theme") as "light" | "dark" | null) ?? "light",
-    lastSite: safeStorageGet("last_site") ?? "/",
+    theme: bootConfig.theme,
+    lastSite: bootConfig.lastSite,
     globalError: null,
     toasts: [],
   } as UIState,
   reducers: {
     setTheme: (state, action: PayloadAction<"light" | "dark">) => {
       state.theme = action.payload;
-      safeStorageSet("theme", action.payload);
+      setThemePreference(action.payload);
     },
     setLastSite: (state, action: PayloadAction<string>) => {
       state.lastSite = action.payload;
-      safeStorageSet("last_site", action.payload);
+      setLastSitePreference(action.payload);
     },
     setGlobalError: (state, action: PayloadAction<WOGCErrorInput | null>) => {
       state.globalError = action.payload;
@@ -111,6 +114,17 @@ const errorNormalizerMiddleware: Middleware = (api) => (next) => (action: unknow
   return result;
 };
 
+const bootPreferenceSyncMiddleware: Middleware = (api) => (next) => (action: unknown) => {
+  const result = next(action);
+  if (typeof action === "object" && action !== null && "type" in action) {
+    const actionType = (action as { type: string }).type;
+    if (actionType === uiSlice.actions.setTheme.type || actionType === uiSlice.actions.setLastSite.type) {
+      api.dispatch(syncBootPreferences());
+    }
+  }
+  return result;
+};
+
 let lastRoleCheckAt = 0;
 const roleDriftMiddleware: Middleware = (api) => (next) => (action: unknown) => {
   const result = next(action);
@@ -123,7 +137,7 @@ const roleDriftMiddleware: Middleware = (api) => (next) => (action: unknown) => 
     return result;
   }
   lastRoleCheckAt = nowMs;
-  void dal.getUserById(state.auth.userId).then((user) => {
+  void dal.getUserProfile(state.auth.userId).then((user) => {
     if (!user) {
       api.dispatch(logout());
       return;
@@ -137,7 +151,7 @@ const roleDriftMiddleware: Middleware = (api) => (next) => (action: unknown) => 
 
 export const store = configureStore({
   reducer: (state, action) => {
-    if (action.type === logout.type || action.type === idleLock.type || action.type === roleChanged.type) {
+    if (action.type === "auth/logout" || action.type === idleLock.type || action.type === roleChanged.type) {
       return {
         auth: appReducer.auth(undefined, { type: "@@INIT" }),
         ui: appReducer.ui(undefined, { type: "@@INIT" }),
@@ -154,13 +168,22 @@ export const store = configureStore({
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({
       serializableCheck: false,
-    }).concat(errorNormalizerMiddleware, roleDriftMiddleware),
+    }).concat(errorNormalizerMiddleware, bootPreferenceSyncMiddleware, roleDriftMiddleware),
 });
 
 setDALAuthResolver(() => {
   const state = store.getState();
   return {
     isAuthenticated: state.auth.isAuthenticated,
+    userId: state.auth.userId,
+    username: state.auth.username,
+    role: state.auth.role,
+  };
+});
+
+setDLQCurrentUserResolver(() => {
+  const state = store.getState();
+  return {
     userId: state.auth.userId,
     username: state.auth.username,
     role: state.auth.role,

@@ -29,7 +29,7 @@ const mapInlineMessage = (error: WOGCError): string => {
   return error.message;
 };
 
-export default function ConflictModal({ open, conflicts, onClose, onResolved }: ConflictModalProps): JSX.Element | null {
+export default function ConflictResolverModal({ open, conflicts, onClose, onResolved }: ConflictModalProps): JSX.Element | null {
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
   const [keepResource, setKeepResource] = useState(true);
   const [reason, setReason] = useState("");

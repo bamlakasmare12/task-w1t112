@@ -7,6 +7,7 @@ import { maskBadgeIdForRole, maskNameForRole } from "../utils/masking";
 import type { RootState } from "../store";
 import Can from "../components/Can";
 import { useToast } from "../hooks/useToast";
+import { exportEncryptedBackup } from "../utils/backupExport";
 
 type MeetingRow = MeetingRecord & { id: number };
 type AttachmentRow = MeetingAttachmentRecord & { id: number };
@@ -42,6 +43,8 @@ export default function MeetingWorkspace(): JSX.Element {
   const [badgeByUsername, setBadgeByUsername] = useState<Record<string, string>>({});
   const [storedAttachments, setStoredAttachments] = useState<AttachmentRow[]>([]);
   const [busy, setBusy] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [backupStatus, setBackupStatus] = useState<{ kind: "idle" | "loading" | "success" | "error"; message?: string }>({ kind: "idle" });
 
   const attachmentSummaries = useMemo(
     () => attachments.map((file) => `${file.name} (${Math.ceil(file.size / 1024)}KB)`),
@@ -72,7 +75,7 @@ export default function MeetingWorkspace(): JSX.Element {
       return;
     }
     setAttendees((prev) => [...prev, value]);
-    void dal.getUserForAuth(value).then((user) => {
+    void dal.getUserProfileByUsername(value).then((user) => {
       if (user?.badgeId) {
         setBadgeByUsername((prev) => ({ ...prev, [value]: user.badgeId }));
       }
@@ -312,6 +315,22 @@ export default function MeetingWorkspace(): JSX.Element {
     }
   };
 
+  const exportBackupNow = async (): Promise<void> => {
+    try {
+      setBackupStatus({ kind: "loading", message: "Exporting encrypted backup..." });
+      const filename = await exportEncryptedBackup(backupPassphrase);
+      setBackupStatus({ kind: "success", message: `Backup exported: ${filename}` });
+      toast.success(`Encrypted backup exported as ${filename}.`);
+    } catch (error) {
+      if (error instanceof WOGCError) {
+        setBackupStatus({ kind: "error", message: `${error.code}: ${error.message}` });
+      } else {
+        setBackupStatus({ kind: "error", message: "Backup export failed." });
+      }
+      toast.fromError(error, "Encrypted backup export failed.");
+    }
+  };
+
   return (
     <main style={{ padding: "1rem", display: "grid", gap: "0.75rem" }}>
       <h2 style={{ margin: 0 }}>Meeting Workspace</h2>
@@ -466,6 +485,37 @@ export default function MeetingWorkspace(): JSX.Element {
           </tbody>
         </table>
       </section>
+
+      <Can permission="admin:read" fallback={null}>
+      <section style={cardStyle}>
+        <h3 style={{ marginTop: 0 }}>Encrypted Backup Export</h3>
+        <p style={{ margin: "0 0 0.5rem 0", color: "#475569" }}>
+          Export all IndexedDB data to encrypted JSON blob using PBKDF2 + AES-GCM.
+        </p>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <input
+            type="password"
+            placeholder="Backup passphrase"
+            value={backupPassphrase}
+            onChange={(event) => setBackupPassphrase(event.target.value)}
+            style={{ ...inputStyle, minWidth: "20rem" }}
+          />
+          <button type="button" onClick={() => void exportBackupNow()} disabled={backupStatus.kind === "loading"}>
+            Export Encrypted JSON
+          </button>
+        </div>
+        {backupStatus.kind !== "idle" ? (
+          <p
+            style={{
+              margin: "0.5rem 0 0 0",
+              color: backupStatus.kind === "error" ? "#b42318" : backupStatus.kind === "success" ? "#067647" : "#0f172a",
+            }}
+          >
+            {backupStatus.message}
+          </p>
+        ) : null}
+      </section>
+      </Can>
     </main>
   );
 }

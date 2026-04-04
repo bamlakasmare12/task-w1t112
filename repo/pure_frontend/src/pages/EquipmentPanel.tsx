@@ -21,16 +21,7 @@ const mapPanelError = (error: WOGCError): string => {
 };
 
 const ageColor = (ageMs: number): string => {
-  if (ageMs > 20_000) {
-    return "#b21f1f";
-  }
-  if (ageMs > 10_000) {
-    return "#b98500";
-  }
-  if (ageMs < 5_000) {
-    return "#1f8d4a";
-  }
-  return "#4f7c3b";
+  return ageMs < 20_000 ? "#1f8d4a" : "#b21f1f";
 };
 
 export default function EquipmentPanel(): JSX.Element {
@@ -38,6 +29,9 @@ export default function EquipmentPanel(): JSX.Element {
   const [heartbeats, setHeartbeats] = useState<HeartbeatRow[]>([]);
   const [equipmentId, setEquipmentId] = useState("");
   const [command, setCommand] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorState, setErrorState] = useState<string | null>(null);
+  const [successState, setSuccessState] = useState<string | null>(null);
 
   const latestByEquipment = useMemo(() => {
     const map = new Map<string, HeartbeatRow>();
@@ -51,13 +45,19 @@ export default function EquipmentPanel(): JSX.Element {
   }, [heartbeats]);
 
   const loadHeartbeats = async (): Promise<void> => {
+    setLoading(true);
     try {
       const rows = await dal.listHeartbeats(120);
       setHeartbeats(rows);
+      setErrorState(null);
     } catch (error) {
       if (error instanceof WOGCError) {
-        toast.fromError(error, mapPanelError(error));
+        const message = mapPanelError(error);
+        toast.fromError(error, message);
+        setErrorState(message);
       }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -80,20 +80,35 @@ export default function EquipmentPanel(): JSX.Element {
         equipmentId: equipmentId.trim(),
         command: command.trim(),
         args: { source: "equipment_panel" },
+        actingRole: "dispatcher",
       });
-      toast.success(`Command queued as #${id} for ${equipmentId.trim()}.`);
+      const message = `Command queued as #${id} for ${equipmentId.trim()}.`;
+      toast.success(message);
+      setSuccessState(message);
+      setErrorState(null);
     } catch (error) {
       if (error instanceof WOGCError) {
-        toast.fromError(error, mapPanelError(error));
+        const message = mapPanelError(error);
+        toast.fromError(error, message);
+        setErrorState(message);
+        setSuccessState(null);
       } else {
         toast.error("Unexpected command failure.");
+        setErrorState("Unexpected command failure.");
+        setSuccessState(null);
       }
     }
   };
 
+  const timeoutCount = latestByEquipment.filter((row) => Date.now() - Date.parse(row.observedAt) >= 20_000).length;
+
   return (
     <main style={{ padding: "1rem", display: "grid", gap: "0.8rem" }}>
       <h2 style={{ margin: 0 }}>Equipment Panel</h2>
+      {loading ? <p className="readonly-note">Loading heartbeat telemetry...</p> : null}
+      {successState ? <p className="readonly-note" style={{ borderColor: "#75e0a7", background: "#ecfdf3" }}>{successState}</p> : null}
+      {errorState ? <p className="inline-error">{errorState}</p> : null}
+      {timeoutCount > 0 ? <p className="inline-error">Timeout Alert: {timeoutCount} equipment endpoint(s) have heartbeat age above 20 seconds.</p> : null}
 
       <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "0.6rem" }}>
         {latestByEquipment.map((row) => {

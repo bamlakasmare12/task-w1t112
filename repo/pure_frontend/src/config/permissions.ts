@@ -41,6 +41,18 @@ export type Permission =
   | "notifications:manage_settings"
   | "notifications:mark_read"
   | "notifications:delivery_logs"
+  | "sites:read"
+  | "sites:create"
+  | "sites:update"
+  | "sites:delete"
+  | "equipment_adapters:read"
+  | "equipment_adapters:create"
+  | "equipment_adapters:update"
+  | "equipment_adapters:delete"
+  | "templates:read"
+  | "templates:create"
+  | "templates:update"
+  | "templates:delete"
   | "dispatcher_dashboard:read"
   | "admin:read"
   | "audit:read"
@@ -88,6 +100,18 @@ const allPermissions: Permission[] = [
   "notifications:manage_settings",
   "notifications:mark_read",
   "notifications:delivery_logs",
+  "sites:read",
+  "sites:create",
+  "sites:update",
+  "sites:delete",
+  "equipment_adapters:read",
+  "equipment_adapters:create",
+  "equipment_adapters:update",
+  "equipment_adapters:delete",
+  "templates:read",
+  "templates:create",
+  "templates:update",
+  "templates:delete",
   "dispatcher_dashboard:read",
   "admin:read",
   "audit:read",

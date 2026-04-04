@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "test:unit": "vitest run tests/unit",
+    "test:component": "playwright test -c playwright-component.config.ts",
     "test:e2e": "playwright test -c playwright-ct.config.ts"
   },
   "dependencies": {

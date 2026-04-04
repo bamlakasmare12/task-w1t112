@@ -6,6 +6,7 @@ import {
   type DeadLetterQueueRecord,
   db,
   type AuditLogRecord,
+  type EquipmentAdapterRecord,
   type EquipmentHeartbeatRecord,
   type MessageOutboxRecord,
   type MeetingRecord,
@@ -16,13 +17,16 @@ import {
   type NotificationDeliveryLogRecord,
   type NotificationReadReceiptRecord,
   type PermissionOverrideRecord,
+  type OperationalTemplateRecord,
   type SessionRecord,
   type SystemSettingRecord,
   type TaskRecord,
   type TaskWorkstream,
   type UserSubscriptionRecord,
   type UserRecord,
+  type UserProfileRecord,
   type UserRole,
+  type WarehouseSiteRecord,
 } from "./schema";
 import { WOGCError, ensureWOGCError } from "../utils/errors";
 import type { WOGCEventPayloadMap, WOGCEventType } from "../types/events";
@@ -90,6 +94,9 @@ const permissions: Record<UserRole, { read: Set<string>; write: Set<string> }> =
       "sessions",
       "system_settings",
       "permission_overrides",
+      "warehouse_sites",
+      "equipment_adapters",
+      "operational_templates",
       "meeting_agenda_items",
       "meeting_resolutions",
       "meeting_attachments",
@@ -113,6 +120,9 @@ const permissions: Record<UserRole, { read: Set<string>; write: Set<string> }> =
       "sessions",
       "system_settings",
       "permission_overrides",
+      "warehouse_sites",
+      "equipment_adapters",
+      "operational_templates",
       "meeting_agenda_items",
       "meeting_resolutions",
       "meeting_attachments",
@@ -266,6 +276,8 @@ const appendPermissionDeniedAudit = async (
 
 const now = (): string => new Date().toISOString();
 const WORKSPACE_ID = "default";
+const UNAUTHORIZED_ERROR_MESSAGE = "Unauthorized";
+const AUDITOR_UNAUTHORIZED_ERROR_MESSAGE = "DAL Unauthorized: Auditors have read-only access";
 const systemAuth: AuthSnapshot = {
   isAuthenticated: true,
   userId: null,
@@ -278,6 +290,28 @@ const snapshot = (value: unknown): Record<string, unknown> | null => {
     return null;
   }
   return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+};
+
+const assertMutationRole = (actingRole: string | null | undefined): void => {
+  if (actingRole === "Auditor") {
+    throw new Error(AUDITOR_UNAUTHORIZED_ERROR_MESSAGE);
+  }
+  if (!actingRole) {
+    throw new Error(UNAUTHORIZED_ERROR_MESSAGE);
+  }
+  if (actingRole.trim().toLowerCase() === "auditor") {
+    throw new Error(AUDITOR_UNAUTHORIZED_ERROR_MESSAGE);
+  }
+};
+
+const isQuotaExceeded = (error: unknown): boolean => {
+  if (error instanceof DOMException) {
+    return error.name === "QuotaExceededError";
+  }
+  if (typeof error === "object" && error !== null && "name" in error) {
+    return String((error as { name?: unknown }).name) === "QuotaExceededError";
+  }
+  return false;
 };
 
 const scopeUserId = (auth: AuthSnapshot): number | undefined => {
@@ -311,6 +345,21 @@ const normalizeTaskPriority = (value: unknown): TaskRecord["priority"] => {
 const deriveBadgeId = (username: string): string => {
   const normalized = username.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 4).padEnd(4, "X");
   return `${normalized}-${Math.floor(1000 + Math.random() * 9000)}`;
+};
+
+const normalizeAdminKey = (value: string): string => value.trim().toUpperCase();
+
+const validateRequired = (value: string, code: string, message: string, field: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new WOGCError({
+      code,
+      message,
+      context: { field },
+      retryable: false,
+    });
+  }
+  return trimmed;
 };
 
 const maskSensitiveTask = (task: TaskRecord, role: UserRole | null): TaskRecord => {
@@ -538,19 +587,31 @@ class DAL {
       });
   }
 
-  public async getUserForAuth(username: string): Promise<UserRecord | undefined> {
-    return db.users.where("username").equals(username).first().catch((error) => {
+  public async getUserProfileByUsername(username: string): Promise<UserProfileRecord | undefined> {
+    return db.users.where("username").equals(username).first().then((user) => {
+      if (!user) {
+        return undefined;
+      }
+      const { passwordHash: _passwordHash, salt: _salt, iterations: _iterations, ...profile } = user;
+      return profile;
+    }).catch((error) => {
       throw ensureWOGCError(error, {
         code: "DB_READ_FAIL",
-        message: "Failed to read user",
+        message: "Failed to read user profile",
         context: { table: "users", username },
         retryable: true,
       });
     });
   }
 
-  public async getUserById(userId: number): Promise<UserRecord | undefined> {
-    return db.users.get(userId).catch((error) => {
+  public async getUserProfile(userId: number): Promise<UserProfileRecord | undefined> {
+    return db.users.get(userId).then((user) => {
+      if (!user) {
+        return undefined;
+      }
+      const { passwordHash: _passwordHash, salt: _salt, iterations: _iterations, ...profile } = user;
+      return profile;
+    }).catch((error) => {
       throw ensureWOGCError(error, {
         code: "DB_READ_FAIL",
         message: "Failed to read user",
@@ -558,6 +619,10 @@ class DAL {
         retryable: true,
       });
     });
+  }
+
+  public async getUserById(userId: number): Promise<UserProfileRecord | undefined> {
+    return this.getUserProfile(userId);
   }
 
   public async updateUserPassword(input: {
@@ -609,7 +674,7 @@ class DAL {
       });
   }
 
-  public async listUsers(options?: { bypassAuth?: boolean }): Promise<Array<UserRecord & { id: number }>> {
+  public async listUsers(options?: { bypassAuth?: boolean }): Promise<Array<UserProfileRecord & { id: number }>> {
     if (!options?.bypassAuth) {
       assertPermission("read", "users");
     }
@@ -618,6 +683,10 @@ class DAL {
       .reverse()
       .toArray()
       .then((users) => users.filter((user): user is UserRecord & { id: number } => typeof user.id === "number"))
+      .then((users) => users.map((user) => {
+        const { passwordHash: _passwordHash, salt: _salt, iterations: _iterations, ...profile } = user;
+        return profile;
+      }))
       .catch((error) => {
         throw ensureWOGCError(error, {
           code: "DB_READ_FAIL",
@@ -1421,7 +1490,10 @@ class DAL {
     equipmentId: string;
     command: string;
     args?: Record<string, unknown>;
+    actingRole: string;
   }): Promise<number> {
+    if (input.actingRole === "Auditor") throw new Error("DAL Unauthorized: Auditors have read-only access");
+    assertMutationRole(input.actingRole);
     const auth = assertPermission("write", "message_outbox");
     return db
       .transaction("rw", db.message_outbox, db.audit_log, async () => {
@@ -1445,6 +1517,14 @@ class DAL {
         return id;
       })
       .catch((error) => {
+        if (isQuotaExceeded(error)) {
+          throw new WOGCError({
+            code: "STORAGE_FULL",
+            message: "Storage Full",
+            context: { table: "message_outbox", equipmentId: input.equipmentId },
+            retryable: true,
+          });
+        }
         throw ensureWOGCError(error, {
           code: "DB_WRITE_FAIL",
           message: "Failed to queue equipment command",
@@ -1471,7 +1551,9 @@ class DAL {
       });
   }
 
-  public async bumpOutboxRetry(messageId: number): Promise<void> {
+  public async bumpOutboxRetry(messageId: number, actingRole: string): Promise<void> {
+    if (actingRole === "Auditor") throw new Error("DAL Unauthorized: Auditors have read-only access");
+    assertMutationRole(actingRole);
     const auth = assertPermission("write", "message_outbox");
     await db
       .transaction("rw", db.message_outbox, db.audit_log, async () => {
@@ -1498,7 +1580,9 @@ class DAL {
       });
   }
 
-  public async deleteOutboxMessage(messageId: number): Promise<void> {
+  public async deleteOutboxMessage(messageId: number, actingRole: string): Promise<void> {
+    if (actingRole === "Auditor") throw new Error("DAL Unauthorized: Auditors have read-only access");
+    assertMutationRole(actingRole);
     const auth = assertPermission("write", "message_outbox");
     await db
       .transaction("rw", db.message_outbox, db.audit_log, async () => {
@@ -1860,9 +1944,24 @@ class DAL {
     return row as DLQEntry;
   }
 
-  public async updateDLQStatus(dlqId: number, status: "pending" | "replayed" | "archived"): Promise<void> {
+  public async retryDLQItem(dlqId: number, actingRole: string): Promise<DLQEntry | null> {
+    if (actingRole === "Auditor") throw new Error("DAL Unauthorized: Auditors have read-only access");
+    if (actingRole !== "Administrator") throw new Error("DAL Unauthorized: Only Administrators can mutate DLQ status");
+    assertMutationRole(actingRole);
+    const row = await this.getDLQEntryById(dlqId);
+    if (!row) {
+      return null;
+    }
+    await this.updateDLQStatus(dlqId, "replayed", actingRole);
+    return this.getDLQEntryById(dlqId);
+  }
+
+  public async updateDLQStatus(dlqId: number, status: "pending" | "replayed" | "archived", actingRole: string): Promise<void> {
+    if (actingRole === "Auditor") throw new Error("DAL Unauthorized: Auditors have read-only access");
+    if (actingRole !== "Administrator") throw new Error("DAL Unauthorized: Only Administrators can mutate DLQ status");
+    assertMutationRole(actingRole);
     const auth = assertPermission("read", "dead_letter_queue");
-    if (auth.role !== "administrator" && auth.role !== "auditor") {
+    if (auth.role !== "administrator") {
       throw new WOGCError({
         code: "AUTH_403",
         message: "DLQ status update denied",
@@ -2406,6 +2505,262 @@ class DAL {
           retryable: true,
         });
       });
+  }
+
+  public async listWarehouseSites(): Promise<Array<WarehouseSiteRecord & { id: number }>> {
+    assertPermission("read", "warehouse_sites");
+    return db.warehouse_sites
+      .orderBy("updatedAt")
+      .reverse()
+      .toArray()
+      .then((rows) => rows.filter((row): row is WarehouseSiteRecord & { id: number } => typeof row.id === "number"));
+  }
+
+  public async saveWarehouseSite(input: Omit<WarehouseSiteRecord, "id" | "createdAt" | "updatedAt"> & { id?: number }): Promise<number> {
+    const auth = assertPermission("write", "warehouse_sites");
+    const code = normalizeAdminKey(validateRequired(input.code, "SITE_CODE_REQUIRED", "Site code is required", "code"));
+    const name = validateRequired(input.name, "SITE_NAME_REQUIRED", "Site name is required", "name");
+    const timezone = validateRequired(input.timezone, "SITE_TIMEZONE_REQUIRED", "Timezone is required", "timezone");
+    return db.transaction("rw", db.warehouse_sites, db.audit_log, async () => {
+      const before = input.id ? await db.warehouse_sites.get(input.id) : null;
+      const duplicate = await db.warehouse_sites.where("code").equals(code).first();
+      if (duplicate?.id && duplicate.id !== input.id) {
+        throw new WOGCError({
+          code: "SITE_CODE_DUPLICATE",
+          message: "A site with this code already exists",
+          context: { code },
+          retryable: false,
+        });
+      }
+      const payload: WarehouseSiteRecord = {
+        code,
+        name,
+        timezone,
+        active: input.active,
+        createdAt: before?.createdAt ?? now(),
+        updatedAt: now(),
+      };
+      const id = input.id ? await db.warehouse_sites.put({ ...payload, id: input.id }) : await db.warehouse_sites.add(payload);
+      await appendAuditOrThrow(auth, {
+        action: input.id ? "site.updated" : "site.created",
+        entity: "warehouse_sites",
+        entityId: String(id),
+        before: snapshot(before),
+        after: snapshot(payload),
+        details: { code },
+        timestamp: now(),
+      });
+      return id;
+    }).catch((error) => {
+      if (error instanceof WOGCError) {
+        throw error;
+      }
+      throw ensureWOGCError(error, {
+        code: "DB_WRITE_FAIL",
+        message: "Failed to save warehouse site",
+        context: { code },
+        retryable: true,
+      });
+    });
+  }
+
+  public async deleteWarehouseSite(siteId: number): Promise<void> {
+    const auth = assertPermission("write", "warehouse_sites");
+    await db.transaction("rw", db.warehouse_sites, db.audit_log, async () => {
+      const before = await db.warehouse_sites.get(siteId);
+      if (!before) {
+        throw new WOGCError({
+          code: "SITE_404",
+          message: "Warehouse site not found",
+          context: { siteId },
+          retryable: false,
+        });
+      }
+      await db.warehouse_sites.delete(siteId);
+      await appendAuditOrThrow(auth, {
+        action: "site.deleted",
+        entity: "warehouse_sites",
+        entityId: String(siteId),
+        before: snapshot(before),
+        after: null,
+        details: { code: before.code },
+        timestamp: now(),
+      });
+    });
+  }
+
+  public async listEquipmentAdapters(): Promise<Array<EquipmentAdapterRecord & { id: number }>> {
+    assertPermission("read", "equipment_adapters");
+    return db.equipment_adapters
+      .orderBy("updatedAt")
+      .reverse()
+      .toArray()
+      .then((rows) => rows.filter((row): row is EquipmentAdapterRecord & { id: number } => typeof row.id === "number"));
+  }
+
+  public async saveEquipmentAdapter(input: Omit<EquipmentAdapterRecord, "id" | "createdAt" | "updatedAt"> & { id?: number }): Promise<number> {
+    const auth = assertPermission("write", "equipment_adapters");
+    const adapterKey = normalizeAdminKey(validateRequired(input.adapterKey, "ADAPTER_KEY_REQUIRED", "Adapter key is required", "adapterKey"));
+    const displayName = validateRequired(input.displayName, "ADAPTER_NAME_REQUIRED", "Adapter display name is required", "displayName");
+    const endpoint = validateRequired(input.endpoint, "ADAPTER_ENDPOINT_REQUIRED", "Adapter endpoint is required", "endpoint");
+    return db.transaction("rw", db.equipment_adapters, db.audit_log, async () => {
+      const before = input.id ? await db.equipment_adapters.get(input.id) : null;
+      const duplicate = await db.equipment_adapters.where("adapterKey").equals(adapterKey).first();
+      if (duplicate?.id && duplicate.id !== input.id) {
+        throw new WOGCError({
+          code: "ADAPTER_KEY_DUPLICATE",
+          message: "An adapter with this key already exists",
+          context: { adapterKey },
+          retryable: false,
+        });
+      }
+      const payload: EquipmentAdapterRecord = {
+        adapterKey,
+        displayName,
+        protocol: input.protocol,
+        endpoint,
+        active: input.active,
+        createdAt: before?.createdAt ?? now(),
+        updatedAt: now(),
+      };
+      const id = input.id ? await db.equipment_adapters.put({ ...payload, id: input.id }) : await db.equipment_adapters.add(payload);
+      await appendAuditOrThrow(auth, {
+        action: input.id ? "equipment_adapter.updated" : "equipment_adapter.created",
+        entity: "equipment_adapters",
+        entityId: String(id),
+        before: snapshot(before),
+        after: snapshot(payload),
+        details: { adapterKey },
+        timestamp: now(),
+      });
+      return id;
+    }).catch((error) => {
+      if (error instanceof WOGCError) {
+        throw error;
+      }
+      throw ensureWOGCError(error, {
+        code: "DB_WRITE_FAIL",
+        message: "Failed to save equipment adapter",
+        context: { adapterKey },
+        retryable: true,
+      });
+    });
+  }
+
+  public async deleteEquipmentAdapter(adapterId: number): Promise<void> {
+    const auth = assertPermission("write", "equipment_adapters");
+    await db.transaction("rw", db.equipment_adapters, db.audit_log, async () => {
+      const before = await db.equipment_adapters.get(adapterId);
+      if (!before) {
+        throw new WOGCError({
+          code: "ADAPTER_404",
+          message: "Equipment adapter not found",
+          context: { adapterId },
+          retryable: false,
+        });
+      }
+      await db.equipment_adapters.delete(adapterId);
+      await appendAuditOrThrow(auth, {
+        action: "equipment_adapter.deleted",
+        entity: "equipment_adapters",
+        entityId: String(adapterId),
+        before: snapshot(before),
+        after: null,
+        details: { adapterKey: before.adapterKey },
+        timestamp: now(),
+      });
+    });
+  }
+
+  public async listOperationalTemplates(): Promise<Array<OperationalTemplateRecord & { id: number }>> {
+    assertPermission("read", "operational_templates");
+    return db.operational_templates
+      .orderBy("updatedAt")
+      .reverse()
+      .toArray()
+      .then((rows) => rows.filter((row): row is OperationalTemplateRecord & { id: number } => typeof row.id === "number"));
+  }
+
+  public async saveOperationalTemplate(input: Omit<OperationalTemplateRecord, "id" | "createdAt" | "updatedAt"> & { id?: number }): Promise<number> {
+    const auth = assertPermission("write", "operational_templates");
+    const templateKey = normalizeAdminKey(validateRequired(input.templateKey, "TEMPLATE_KEY_REQUIRED", "Template key is required", "templateKey"));
+    const name = validateRequired(input.name, "TEMPLATE_NAME_REQUIRED", "Template name is required", "name");
+    const content = validateRequired(input.content, "TEMPLATE_CONTENT_REQUIRED", "Template content is required", "content");
+    if (!validWorkstreams.includes(input.workstream)) {
+      throw new WOGCError({
+        code: "TEMPLATE_WORKSTREAM_INVALID",
+        message: "Template workstream is invalid",
+        context: { workstream: input.workstream },
+        retryable: false,
+      });
+    }
+    return db.transaction("rw", db.operational_templates, db.audit_log, async () => {
+      const before = input.id ? await db.operational_templates.get(input.id) : null;
+      const duplicate = await db.operational_templates.where("templateKey").equals(templateKey).first();
+      if (duplicate?.id && duplicate.id !== input.id) {
+        throw new WOGCError({
+          code: "TEMPLATE_KEY_DUPLICATE",
+          message: "A template with this key already exists",
+          context: { templateKey },
+          retryable: false,
+        });
+      }
+      const payload: OperationalTemplateRecord = {
+        templateKey,
+        name,
+        workstream: input.workstream,
+        content,
+        active: input.active,
+        createdAt: before?.createdAt ?? now(),
+        updatedAt: now(),
+      };
+      const id = input.id ? await db.operational_templates.put({ ...payload, id: input.id }) : await db.operational_templates.add(payload);
+      await appendAuditOrThrow(auth, {
+        action: input.id ? "template.updated" : "template.created",
+        entity: "operational_templates",
+        entityId: String(id),
+        before: snapshot(before),
+        after: snapshot(payload),
+        details: { templateKey, workstream: input.workstream },
+        timestamp: now(),
+      });
+      return id;
+    }).catch((error) => {
+      if (error instanceof WOGCError) {
+        throw error;
+      }
+      throw ensureWOGCError(error, {
+        code: "DB_WRITE_FAIL",
+        message: "Failed to save operational template",
+        context: { templateKey },
+        retryable: true,
+      });
+    });
+  }
+
+  public async deleteOperationalTemplate(templateId: number): Promise<void> {
+    const auth = assertPermission("write", "operational_templates");
+    await db.transaction("rw", db.operational_templates, db.audit_log, async () => {
+      const before = await db.operational_templates.get(templateId);
+      if (!before) {
+        throw new WOGCError({
+          code: "TEMPLATE_404",
+          message: "Operational template not found",
+          context: { templateId },
+          retryable: false,
+        });
+      }
+      await db.operational_templates.delete(templateId);
+      await appendAuditOrThrow(auth, {
+        action: "template.deleted",
+        entity: "operational_templates",
+        entityId: String(templateId),
+        before: snapshot(before),
+        after: null,
+        details: { templateKey: before.templateKey },
+        timestamp: now(),
+      });
+    });
   }
 
   public async listAuditTrail(filters?: {

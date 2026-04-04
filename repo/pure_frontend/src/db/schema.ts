@@ -18,6 +18,8 @@ export interface UserRecord {
   createdAt: string;
 }
 
+export type UserProfileRecord = Omit<UserRecord, "passwordHash" | "salt" | "iterations">;
+
 export interface TaskRecord {
   id?: number;
   scopeUserId?: number;
@@ -227,6 +229,38 @@ export interface PermissionOverrideRecord {
   updatedAt: string;
 }
 
+export interface WarehouseSiteRecord {
+  id?: number;
+  code: string;
+  name: string;
+  timezone: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EquipmentAdapterRecord {
+  id?: number;
+  adapterKey: string;
+  displayName: string;
+  protocol: "opcua" | "mqtt" | "rest" | "file";
+  endpoint: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperationalTemplateRecord {
+  id?: number;
+  templateKey: string;
+  name: string;
+  workstream: TaskWorkstream;
+  content: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface MessageOutboxRecord {
   id?: number;
   topic: string;
@@ -272,6 +306,9 @@ class WOGCDatabase extends Dexie {
   public sessions!: Table<SessionRecord, number>;
   public system_settings!: Table<SystemSettingRecord, number>;
   public permission_overrides!: Table<PermissionOverrideRecord, number>;
+  public warehouse_sites!: Table<WarehouseSiteRecord, number>;
+  public equipment_adapters!: Table<EquipmentAdapterRecord, number>;
+  public operational_templates!: Table<OperationalTemplateRecord, number>;
   public event_processing!: Table<EventProcessingRecord, number>;
   public dead_letter_queue!: Table<DeadLetterQueueRecord, number>;
 
@@ -454,6 +491,34 @@ class WOGCDatabase extends Dexie {
       sessions: "++id,userId,role,createdAt,lastSeenAt,terminatedAt",
       system_settings: "++id,&key,updatedAt",
       permission_overrides: "++id,role,scope,updatedAt",
+      event_processing: "++id,&consumerKey,eventType,processedAt",
+      dead_letter_queue: "++id,status,failedAt,retryCount",
+    });
+
+    this.version(10).stores({
+      users: "++id,&username,badgeId,role,createdAt",
+      tasks: "++id,status,workstream,priority,updatedAt,resolutionId",
+      equipment_heartbeats: "++id,equipmentId,observedAt",
+      calendar_events: "++id,startAt,endAt",
+      calendar_capacities: "++id,workspaceId,resourceId,slotStart,slotEnd",
+      calendar_lockouts: "++id,workspaceId,resourceId,startAt,endAt",
+      calendar_holds: "++id,workspaceId,resourceId,startAt,endAt,expiresAt,status",
+      meetings: "++id,startAt,endAt",
+      meeting_agenda_items: "++id,meetingId,orderIndex,status,createdAt",
+      meeting_resolutions: "++id,meetingId,approved,dueDate,createdAt",
+      meeting_attachments: "++id,meetingId,mimeType,uploadedAt",
+      notifications: "++id,workspaceId,userId,category,createdAt,taskId",
+      user_subscriptions: "++id,workspaceId,userId,category,updatedAt",
+      notification_read_receipts: "++id,workspaceId,notificationId,userId,viewedAt",
+      notification_delivery_logs: "++id,workspaceId,notificationId,userId,eventType,status,deliveredAt,read",
+      audit_log: "++id,sequence,hash,action,entity,timestamp",
+      message_outbox: "++id,topic,retryCount,createdAt",
+      sessions: "++id,userId,role,createdAt,lastSeenAt,terminatedAt",
+      system_settings: "++id,&key,updatedAt",
+      permission_overrides: "++id,role,scope,updatedAt",
+      warehouse_sites: "++id,&code,name,active,updatedAt",
+      equipment_adapters: "++id,&adapterKey,protocol,active,updatedAt",
+      operational_templates: "++id,&templateKey,workstream,active,updatedAt",
       event_processing: "++id,&consumerKey,eventType,processedAt",
       dead_letter_queue: "++id,status,failedAt,retryCount",
     });

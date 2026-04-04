@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { useSelector } from "react-redux";
-import ConflictModal, { type QueueConflict } from "../components/ConflictModal";
+import ConflictResolverModal, { type QueueConflict } from "../components/ConflictResolverModal";
 import { dal } from "../db/dal";
 import type { TaskRecord, TaskWorkstream } from "../db/schema";
 import { WOGCError } from "../utils/errors";
@@ -103,10 +103,10 @@ export default function QueueBoard(): JSX.Element {
       const rows = await dal.listTasks();
       setTasks(rows);
       const usernames = Array.from(new Set(rows.map((row) => row.assignee).filter((value): value is string => Boolean(value))));
-      const badgePairs = await Promise.all(usernames.map(async (username) => {
-        const user = await dal.getUserForAuth(username);
-        return [username, user?.badgeId ?? ""] as const;
-      }));
+        const badgePairs = await Promise.all(usernames.map(async (username) => {
+          const user = await dal.getUserProfileByUsername(username);
+          return [username, user?.badgeId ?? ""] as const;
+        }));
       setBadgeByUsername(Object.fromEntries(badgePairs));
       if (!selectedTaskId && rows.length > 0) {
         setSelectedTaskId(rows[0].id);
@@ -211,7 +211,7 @@ export default function QueueBoard(): JSX.Element {
         </div>
       </header>
 
-      <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(18rem, 1fr))", gap: "0.8rem" }}>
+      <section style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "0.8rem" }}>
         <div style={{ border: "1px solid #d5d5d5", overflow: "auto", maxHeight: "65vh" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
             <thead style={{ position: "sticky", top: 0, background: "#f3f0e8" }}>
@@ -332,7 +332,7 @@ export default function QueueBoard(): JSX.Element {
       ) : null}
 
       {can("tasks:resolve_conflict") ? (
-        <ConflictModal
+        <ConflictResolverModal
           open={showConflictModal}
           conflicts={conflicts}
           onClose={() => setShowConflictModal(false)}

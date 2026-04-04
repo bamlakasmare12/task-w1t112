@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { loginLocalUser, logout, registerLocalUser, idleLock } from "./store/authSlice";
+import { logout } from "./store/authSlice";
 import { store, type AppDispatch, type RootState, uiActions } from "./store";
 import QueueBoard from "./pages/QueueBoard";
 import EquipmentPanel from "./pages/EquipmentPanel";
@@ -14,8 +14,6 @@ import PasswordReset from "./pages/PasswordReset";
 import AdminConsole from "./pages/AdminConsole";
 import AuditorTrail from "./pages/AuditorTrail";
 import DispatcherDashboard from "./pages/DispatcherDashboard";
-import NotificationSettings from "./pages/NotificationSettings";
-import DeliveryLogViewer from "./pages/DeliveryLogViewer";
 import type { UserRole } from "./db/schema";
 import { maskNameForRole } from "./utils/masking";
 import { roleHomeRoute } from "./utils/rbac";
@@ -25,9 +23,13 @@ import ToastViewport from "./components/ToastViewport";
 import { usePermissions } from "./hooks/usePermissions";
 import type { Permission } from "./config/permissions";
 import { eventBus } from "./services/EventBus";
+import { sessionManager } from "./utils/SessionManager";
+import { loginLocalUser, registerLocalUser } from "./store/authThunks";
+import { authService } from "./services/AuthService";
 
-const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const PBKDF2_ITERATIONS = 120000;
+const DEFAULT_ADMIN_USERNAME = "administrator";
+const MIN_BOOTSTRAP_PASSWORD_LENGTH = 12;
 
 const bytesToBase64 = (bytes: Uint8Array): string => {
   let output = "";
@@ -52,43 +54,24 @@ const derivePasswordHash = async (password: string, salt: Uint8Array): Promise<s
   return bytesToBase64(new Uint8Array(bits));
 };
 
+const hasBootstrapPasswordStrength = (password: string): boolean => {
+  const trimmed = password.trim();
+  if (trimmed.length < MIN_BOOTSTRAP_PASSWORD_LENGTH) {
+    return false;
+  }
+  const hasUpper = /[A-Z]/.test(trimmed);
+  const hasLower = /[a-z]/.test(trimmed);
+  const hasDigit = /\d/.test(trimmed);
+  return hasUpper && hasLower && hasDigit;
+};
+
 const useIdleAutoLock = (): void => {
-  const dispatch = useDispatch<AppDispatch>();
-  const navigate = useNavigate();
-  const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated);
-  const [idleTimeoutMs, setIdleTimeoutMs] = useState(IDLE_TIMEOUT_MS);
-
   useEffect(() => {
-    void dal.getPublicConfig().then((config) => {
-      if (config.idleAutoLockMs > 0) {
-        setIdleTimeoutMs(config.idleAutoLockMs);
-      }
-    }).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    if (!isAuthenticated) {
-      return;
-    }
-
-    let timer: ReturnType<typeof setTimeout>;
-    const reset = (): void => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        dispatch(idleLock());
-        navigate("/login", { replace: true });
-      }, idleTimeoutMs);
-    };
-
-    const events: Array<keyof WindowEventMap> = ["mousemove", "keydown", "click", "scroll", "touchstart"];
-    events.forEach((eventName) => window.addEventListener(eventName, reset));
-    reset();
-
+    sessionManager.init(store);
     return () => {
-      clearTimeout(timer);
-      events.forEach((eventName) => window.removeEventListener(eventName, reset));
+      sessionManager.dispose();
     };
-  }, [dispatch, idleTimeoutMs, isAuthenticated, navigate]);
+  }, []);
 };
 
 const RoutePersistence = (): null => {
@@ -116,11 +99,14 @@ const LoginPage = (): JSX.Element => {
   const error = auth.error ?? uiError;
 
   useEffect(() => {
-    void dal.getUserForAuth("administrator").then((user) => {
-      setRequiresAdminSetup(!user);
-    }).catch(() => {
-      setRequiresAdminSetup(false);
-    });
+    void (async () => {
+      try {
+        const adminAvailable = await authService.ensureUsernameAvailable(DEFAULT_ADMIN_USERNAME);
+        setRequiresAdminSetup(adminAvailable);
+      } catch {
+        setRequiresAdminSetup(false);
+      }
+    })();
   }, []);
 
   const onRegister = async (): Promise<void> => {
@@ -136,11 +122,19 @@ const LoginPage = (): JSX.Element => {
       }));
       return;
     }
+    if (!hasBootstrapPasswordStrength(seedPassword)) {
+      dispatch(uiActions.enqueueToast({
+        variant: "warning",
+        durationMs: 6000,
+        message: "Administrator password must be at least 12 characters with uppercase, lowercase, and a number.",
+      }));
+      return;
+    }
     try {
       const salt = crypto.getRandomValues(new Uint8Array(16));
       const temporaryPasswordHash = await derivePasswordHash(seedPassword, salt);
       await dal.ensureAdminSeed({
-        username: "administrator",
+        username: DEFAULT_ADMIN_USERNAME,
         displayName: "System Administrator",
         temporaryPasswordHash,
         salt: bytesToBase64(salt),
@@ -170,7 +164,7 @@ const LoginPage = (): JSX.Element => {
         navigate("/reset-password", { replace: true });
         return;
       }
-      const destination = store.getState().ui.lastSite;
+      const destination = store.getState().auth.lastSite;
       const roleHome = roleHomeRoute[action.payload.role] ?? "/queue";
       navigate(destination !== "/login" ? destination : roleHome, { replace: true });
     }
@@ -253,7 +247,7 @@ const AuthGate = ({ children }: { children: JSX.Element }): JSX.Element => {
 const GuestGate = ({ children }: { children: JSX.Element }): JSX.Element => {
   const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated);
   const mustResetPassword = useSelector((state: RootState) => state.auth.mustResetPassword);
-  const lastSite = useSelector((state: RootState) => state.ui.lastSite);
+  const lastSite = useSelector((state: RootState) => state.auth.lastSite);
   if (isAuthenticated) {
     if (mustResetPassword) {
       return <Navigate to="/reset-password" replace />;
@@ -271,8 +265,6 @@ const navItems: Array<{ to: string; label: string; permission: Permission }> = [
   { to: "/calendar", label: "Calendar", permission: "calendar:read" },
   { to: "/meetings", label: "Meetings", permission: "meetings:read" },
   { to: "/notifications", label: "Notifications", permission: "notifications:read" },
-  { to: "/notification-settings", label: "Notification Settings", permission: "notifications:manage_settings" },
-  { to: "/delivery-logs", label: "Delivery Logs", permission: "notifications:delivery_logs" },
   { to: "/auditor", label: "Auditor Trail", permission: "audit:read" },
   { to: "/admin", label: "Admin Console", permission: "admin:read" },
 ];
@@ -405,8 +397,8 @@ const AppShell = (): JSX.Element => {
           <Route path="calendar" element={<RoleGate permission="calendar:read"><Calendar /></RoleGate>} />
           <Route path="meetings" element={<RoleGate permission="meetings:read"><MeetingWorkspace /></RoleGate>} />
           <Route path="notifications" element={<RoleGate permission="notifications:read"><NotificationCenter /></RoleGate>} />
-          <Route path="notification-settings" element={<RoleGate permission="notifications:manage_settings"><NotificationSettings /></RoleGate>} />
-          <Route path="delivery-logs" element={<RoleGate permission="notifications:delivery_logs"><DeliveryLogViewer /></RoleGate>} />
+          <Route path="notification-settings" element={<RoleGate permission="notifications:manage_settings"><Navigate to="/notifications?tab=settings" replace /></RoleGate>} />
+          <Route path="delivery-logs" element={<RoleGate permission="notifications:delivery_logs"><Navigate to="/notifications?tab=delivery-logs" replace /></RoleGate>} />
           <Route path="admin" element={<RoleGate permission="admin:read"><AdminConsole /></RoleGate>} />
           <Route path="auditor" element={<RoleGate permission="audit:read"><AuditorTrail /></RoleGate>} />
         </Route>

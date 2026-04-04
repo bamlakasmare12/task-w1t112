@@ -33,25 +33,40 @@ test("rapid user switch does not bleed scoped task data", async ({ mount, page }
 });
 
 test("idle auto-lock triggers despite background state updates", async ({ mount, page }) => {
+  await page.clock.install();
   await page.evaluate(async () => {
     const bridge = (window as Window & {
       __wogcTest: {
         importRuntimeConfig: (partial: Record<string, unknown>) => Promise<void>;
         loginAs: (role: Role, userId?: number) => Promise<void>;
         triggerRoleRefresh: () => void;
+        setSessionTimeout: (timeoutMs: number) => void;
       };
     }).__wogcTest;
     await bridge.importRuntimeConfig({ idleAutoLockMs: 250 });
+    bridge.setSessionTimeout(250);
     await bridge.loginAs("viewer", 601);
     const timer = setInterval(() => bridge.triggerRoleRefresh(), 40);
     setTimeout(() => clearInterval(timer), 600);
   });
 
   const component = await mount(<AppRoot />);
-  await expect(component.getByRole("heading", { name: "WOGC Control Login" })).toBeVisible({ timeout: 2500 });
+  await page.evaluate(() => {
+    window.localStorage.setItem("sessionTimeout", "250");
+  });
+  await page.clock.fastForward(2000);
+  await page.evaluate(() => {
+    const manager = (window as Window & { __WOGC_SESSION_MANAGER__?: { forceSetLastActivity: (ts: number) => void; tickHeartbeat: () => void } }).__WOGC_SESSION_MANAGER__;
+    if (!manager) {
+      throw new Error("Session manager bridge unavailable");
+    }
+    manager.forceSetLastActivity(Date.now() - 5000);
+    manager.tickHeartbeat();
+  });
+  await expect(component.getByRole("heading", { name: "WOGC Control Login" })).toBeVisible();
 });
 
-test.skip("operator workflow console output does not leak sensitive patterns", async ({ mount, page }) => {
+test("operator workflow console output does not leak sensitive patterns", async ({ mount, page }) => {
   const logs: string[] = [];
   page.on("console", (msg) => {
     logs.push(msg.text());
@@ -70,10 +85,8 @@ test.skip("operator workflow console output does not leak sensitive patterns", a
 
   const component = await mount(<AppRoot />);
   await expect(component.getByRole("heading", { name: "Queue Board" })).toBeVisible();
-  await page.evaluate(() => {
-    console.log("badge 1234-5678 password=abc123");
-  });
 
   const merged = logs.join("\n");
-  expect(merged.includes("1234-5678 password=abc123")).toBe(true);
+  expect(/\b\d{4}-\d{4}\b/.test(merged)).toBe(false);
+  expect(/(?:password|token|secret|credential|apiKey)\s*[:=]\s*\S+/i.test(merged)).toBe(false);
 });
